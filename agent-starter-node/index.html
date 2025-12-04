@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>BistroBot - Voice Restaurant Booking</title>
+
+    <!-- UI Styles -->
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh; display: flex; justify-content: center; align-items: center;
+            padding: 20px;
+        }
+        .container {
+            background: white; border-radius: 16px; padding: 40px;
+            max-width: 600px; width: 100%; box-shadow: 0 20px 60px rgba(0,0,0,0.3);
+        }
+        h1 { text-align: center; margin-bottom: 10px; font-size: 2em; }
+        .subtitle { text-align: center; margin-bottom: 25px; font-size: 0.9em; color: #666; }
+        button {
+            flex: 1; padding: 15px; font-size: 16px; font-weight: bold;
+            border-radius: 8px; border: none; cursor: pointer; transition: 0.3s;
+        }
+        #connectBtn { background: #4CAF50; color: white; }
+        #disconnectBtn { background: #f44336; color: white; display:none; }
+        #connectBtn:hover { background:#45a049; transform:translateY(-2px); }
+        .status {
+            text-align:center; padding:15px; border-radius:8px;
+            background:#f5f5f5; margin-top:15px; font-weight:500;
+        }
+        .status.connected { background:#c8e6c9; color:#2e7d32; }
+        .status.connecting { background:#fff9c4; color:#f57f17; }
+        .status.error { background:#ffcdd2; color:#c62828; }
+
+        .mic-indicator {
+            width:12px; height:12px; border-radius:50%; display:inline-block;
+            margin-right:8px; background:#ccc;
+        }
+        .mic-indicator.active { background:#ff4444; animation:pulse 1s infinite; }
+        @keyframes pulse { 0%,100%{opacity:1;} 50%{opacity:.5;} }
+
+        .transcript {
+            margin-top:20px; background:#f9f9f9; border:1px solid #ddd;
+            border-radius:8px; padding:20px; max-height:400px; overflow-y:auto;
+        }
+        .message { margin-bottom:15px; padding:10px; border-radius:6px; }
+        .agent-message {
+            background:#f3e5f5; border-left:4px solid #9c27b0; color:#6a1b9a;
+        }
+        .info { font-size:0.8em; color:#777; margin-top:5px; }
+    </style>
+
+    <!-- LIVEKIT SDK (Correct Version) -->
+    <script src="https://unpkg.com/livekit-client@2.0.6/dist/livekit-client.umd.js"></script>
+    <script src="https://unpkg.com/@livekit/components-core@1.4.0/dist/components-core.umd.js"></script>
+
+</head>
+<body>
+
+<div class="container">
+    <h1>🎤 BistroBot</h1>
+    <div class="subtitle">Restaurant Voice Booking Agent</div>
+
+    <div class="controls" style="display:flex;gap:10px;margin-bottom:10px;">
+        <button id="connectBtn">Connect</button>
+        <button id="disconnectBtn">Disconnect</button>
+    </div>
+
+    <div class="status" id="status">
+        <span id="micIndicator" class="mic-indicator"></span>
+        <span id="statusText">Ready</span>
+    </div>
+
+    <div class="transcript" id="transcript">
+        <div class="transcript-empty">Conversation will appear here…</div>
+    </div>
+</div>
+
+<script>
+/* -------------------- CONFIG ---------------------- */
+const LIVEKIT_URL = "wss://restaurant-agent-yx1fnkyt.livekit.cloud";
+const BACKEND_URL = "http://127.0.0.1:5000";
+
+/* -------------------- VARIABLES ---------------------- */
+let room = null;
+let isConnected = false;
+
+const connectBtn = document.querySelector("#connectBtn");
+const disconnectBtn = document.querySelector("#disconnectBtn");
+const statusText = document.querySelector("#statusText");
+const statusDiv = document.querySelector("#status");
+const micIndicator = document.querySelector("#micIndicator");
+const transcriptDiv = document.querySelector("#transcript");
+
+/* -------------------- EVENT LISTENERS ---------------------- */
+connectBtn.onclick = connect;
+disconnectBtn.onclick = disconnect;
+
+/* -------------------- CONNECT FUNCTION ---------------------- */
+async function connect() {
+    try {
+        updateStatus("Connecting…", "connecting");
+        connectBtn.disabled = true;
+
+        const LiveKit = window.LivekitClient;
+        if (!LiveKit || !LiveKit.Room) {
+            throw new Error("LiveKit SDK not loaded");
+        }
+
+        const roomName = "bistro-" + Date.now();
+        const identity = "user-" + Math.random().toString(36).substring(2, 8);
+
+        const token = await getToken(roomName, identity);
+
+        room = new LiveKit.Room({
+            adaptiveStream: true
+        });
+
+        console.log("Connecting to LiveKit…");
+        await room.connect(LIVEKIT_URL, token);
+
+        await room.localParticipant.setMicrophoneEnabled(true);
+
+        addAgentMessage("Connected! You can start speaking.");
+        updateStatus("Connected", "connected");
+        micIndicator.classList.add("active");
+
+        disconnectBtn.style.display = "block";
+
+        room.on(LiveKit.RoomEvent.TrackSubscribed, (track, publication, participant) => {
+            if (track.kind === "audio" && participant.identity !== identity) {
+                const audio = track.attach();
+                document.body.appendChild(audio);
+            }
+        });
+
+    } catch (err) {
+        console.error(err);
+        updateStatus(err.message, "error");
+        connectBtn.disabled = false;
+    }
+}
+
+/* -------------------- DISCONNECT ---------------------- */
+async function disconnect() {
+    if (room) await room.disconnect();
+
+    updateStatus("Disconnected");
+    micIndicator.classList.remove("active");
+    connectBtn.disabled = false;
+    disconnectBtn.style.display = "none";
+}
+
+/* -------------------- TOKEN FETCH ---------------------- */
+async function getToken(roomName, identity) {
+    const res = await fetch(`${BACKEND_URL}/api/livekit-token`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ roomName, participantName: identity })
+    });
+
+    const data = await res.json();
+    return data.token;
+}
+
+/* -------------------- UI HELPERS ---------------------- */
+function addAgentMessage(msg) {
+    if (transcriptDiv.querySelector(".transcript-empty")) {
+        transcriptDiv.innerHTML = "";
+    }
+
+    const div = document.createElement("div");
+    div.className = "message agent-message";
+    div.innerHTML = `<strong>BistroBot</strong><br>${msg}<div class="info">${new Date().toLocaleTimeString()}</div>`;
+    transcriptDiv.appendChild(div);
+    transcriptDiv.scrollTop = transcriptDiv.scrollHeight;
+}
+
+function updateStatus(text, type = "") {
+    statusText.textContent = text;
+    statusDiv.className = "status";
+    if (type) statusDiv.classList.add(type);
+}
+</script>
+
+</body>
+</html>
